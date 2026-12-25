@@ -38,7 +38,8 @@ export interface ResultadoWhatsApp {
   enviado: boolean;
   aviso?: number; // número de aviso (1, 2 o 3); vacío = comprobante
   pendiente?: boolean; // fuera de horario: lo manda la revisión diaria
-  motivo?: 'sin-consentimiento';
+  cuando?: 'hoy' | 'mañana'; // cuándo sale el aviso pendiente (10:00)
+  motivo?: 'sin-consentimiento' | 'ya-hoy';
   error?: string;
 }
 

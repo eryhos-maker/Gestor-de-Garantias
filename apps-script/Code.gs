@@ -5,6 +5,8 @@
  * automáticos por WhatsApp (API oficial de Meta).
  *
  * Instalación (una sola vez):
+ *   0. ANTES de pegar: si tu clave de la app está escrita en el código viejo (API_KEY: '...'),
+ *      cópiala a Propiedades del script como API_KEY. Este archivo ya no la trae.
  *   1. En la hoja de garantías: Extensiones > Apps Script. Borra lo que haya y pega este archivo.
  *   2. Configuración del proyecto (engrane): Zona horaria = (GMT-06:00) Ciudad de México.
  *   3. Configuración del proyecto > Propiedades del script. Agrega:
@@ -24,7 +26,7 @@
  */
 
 var CONFIG = {
-  // Clave compartida con la app. Mejor ponla en Propiedades del script (API_KEY).
+  // Clave compartida con la app: va en Propiedades del script (API_KEY), no aquí.
   API_KEY: 'CAMBIA-ESTA-CLAVE',
   // Nombre de la pestaña de garantías. Vacío = usa la primera pestaña.
   SHEET_GARANTIAS: '',
@@ -98,13 +100,13 @@ function handle_(params) {
       case 'nextFolio':
         return json_({ ok: true, data: siguienteFolio_(leerGarantias_()) });
       case 'create':
-        return json_({ ok: true, data: crearYAvisar_(params.data) });
+        return json_({ ok: true, data: withLock_(function () { return crearYAvisar_(params.data); }) });
       case 'update':
-        return json_({ ok: true, data: actualizarYAvisar_(params.folio, params.data) });
+        return json_({ ok: true, data: withLock_(function () { return actualizarYAvisar_(params.folio, params.data); }) });
       case 'registrarAviso':
         return json_({ ok: true, data: withLock_(function () { return registrarAviso_(params.folio); }) });
       case 'enviarAviso':
-        return json_({ ok: true, data: enviarAvisoManual_(params.folio) });
+        return json_({ ok: true, data: withLock_(function () { return enviarAvisoManual_(params.folio); }) });
       default:
         return json_({ ok: false, error: 'Acción no válida: ' + params.action });
     }
@@ -116,7 +118,10 @@ function handle_(params) {
 /** Permite guardar la clave en Propiedades del script en lugar de en el código. */
 function getApiKey_() {
   var fromProps = PropertiesService.getScriptProperties().getProperty('API_KEY');
-  return fromProps || CONFIG.API_KEY;
+  var clave = fromProps || CONFIG.API_KEY;
+  // Nunca aceptar la clave de ejemplo: obliga a configurar la propia.
+  if (!clave || clave === 'CAMBIA-ESTA-CLAVE') throw new Error('Falta configurar API_KEY en Propiedades del script');
+  return clave;
 }
 
 function prop_(nombre) {
@@ -295,24 +300,26 @@ function crear_(g) {
   return nueva;
 }
 
-/** Guarda la garantía y, si el cliente aceptó, le manda el comprobante (a cualquier hora). */
+/**
+ * Guarda la garantía y, si el cliente aceptó, le manda el comprobante (a cualquier hora).
+ * Corre dentro de withLock_: el envío y su registro quedan juntos.
+ */
 function crearYAvisar_(datos) {
-  var g = withLock_(function () { return crear_(datos); });
+  var g = crear_(datos);
   var wa;
-  try {
-    if (!aceptaAvisos_(g)) {
-      wa = { enviado: false, motivo: 'sin-consentimiento' };
-    } else {
-      var res = enviarPlantilla_(telMeta_(g.telefono), PLANTILLA.RECIBIDA, [
-        nombreCliente_(g), g.folio, producto_(g), g.motivo, fechaCorta_(g.fechaRecibo)
-      ]);
-      var fresca = withLock_(function () { return guardarResultadoWa_(g.folio, 'R', res, false); });
-      if (fresca) g = fresca;
-      wa = { enviado: res.ok, error: res.ok ? '' : res.error };
+  if (!aceptaAvisos_(g)) {
+    wa = { enviado: false, motivo: 'sin-consentimiento' };
+  } else {
+    var res = enviarSeguro_(telMeta_(g.telefono), PLANTILLA.RECIBIDA, [
+      nombreCliente_(g), g.folio, producto_(g), g.motivo, fechaCorta_(g.fechaRecibo)
+    ]);
+    try {
+      g = guardarResultadoWa_(g.folio, 'R', res, false) || g;
+    } catch (err) {
+      // WhatsApp nunca frena el registro.
+      Logger.log('No se pudo anotar el WhatsApp de ' + g.folio + ': ' + ((err && err.message) || err));
     }
-  } catch (err) {
-    // WhatsApp nunca frena el registro.
-    wa = { enviado: false, error: String((err && err.message) || err) };
+    wa = { enviado: res.ok, error: res.ok ? '' : res.error };
   }
   g._whatsapp = wa;
   return g;
@@ -340,67 +347,105 @@ function actualizar_(folio, cambios) {
 
   var cambioALista = !!cambios.estatus && cambios.estatus !== antes.estatus &&
     ESTATUS_LISTA.indexOf(cambios.estatus) !== -1;
-  // Fecha en que el cliente ya puede pasar por ella (solo la primera vez).
-  if (cambioALista && !String(antes.fechaLista || '').trim()) escribir.fechaLista = ahora;
+  var veniaDeLista = ESTATUS_LISTA.indexOf(antes.estatus) !== -1;
+  var avisosAntes = parseInt(antes.avisos, 10) || 0;
+  if (cambioALista && !String(antes.fechaLista || '').trim()) {
+    // Primera vez que el cliente ya puede pasar por ella.
+    escribir.fechaLista = ahora;
+  } else if (cambioALista && !veniaDeLista) {
+    // Regresó otra vez del proveedor (ej. En tienda > Con proveedor > En tienda): avisos nuevos.
+    escribir.fechaLista = ahora;
+    escribir.avisos = 0;
+    escribir.ultimoAviso = '';
+    escribir.alertaGerencia = '';
+    escribir.avisosWhatsapp = agregarHistorial_(antes.avisosWhatsapp, 'C', fechaDia_(ahora));
+    var nota = '[' + fechaCorta_(ahora) + '] Regresó de nuevo a tienda: se reinician los avisos.';
+    escribir.observaciones = [String(cambios.observaciones !== undefined ? cambios.observaciones : antes.observaciones || '').trim(), nota]
+      .filter(Boolean).join(' ');
+    avisosAntes = 0;
+  }
 
   escribirCampos_(sheet, headers, rowIndex, escribir);
   return {
     garantia: leerFila_(sheet, headers, rowIndex),
     // 1er aviso solo si el estatus cambió y todavía no se le ha avisado.
-    primerAviso: cambioALista && (parseInt(antes.avisos, 10) || 0) === 0
+    primerAviso: cambioALista && avisosAntes === 0
   };
 }
 
-/** Cambia el estatus y, si toca, manda el 1er aviso por WhatsApp. */
+/** Cambia el estatus y, si toca, manda el 1er aviso por WhatsApp. Corre dentro de withLock_. */
 function actualizarYAvisar_(folio, cambios) {
-  var r = withLock_(function () { return actualizar_(folio, cambios); });
+  var r = actualizar_(folio, cambios);
   var g = r.garantia;
-  var wa = null;
-  if (r.primerAviso) {
-    try {
-      if (!aceptaAvisos_(g)) {
-        wa = { enviado: false, motivo: 'sin-consentimiento' };
-      } else if (!dentroDeHorario_()) {
-        // Fuera de horario: lo manda la revisión diaria del día siguiente.
-        wa = { enviado: false, pendiente: true };
-      } else {
-        var res = enviarAvisoCliente_(g, 1);
-        var fresca = withLock_(function () { return guardarResultadoWa_(g.folio, '1', res, true); });
-        if (fresca) g = fresca;
-        wa = { enviado: res.ok, aviso: 1, error: res.ok ? '' : res.error };
-      }
-    } catch (err) {
-      wa = { enviado: false, error: String((err && err.message) || err) };
-    }
+  if (!r.primerAviso) return g;
+  var wa;
+  if (!aceptaAvisos_(g)) {
+    wa = { enviado: false, motivo: 'sin-consentimiento' };
+  } else if (!dentroDeHorario_()) {
+    // Fuera de horario: lo manda la siguiente revisión diaria (10:00).
+    wa = { enviado: false, pendiente: true, cuando: horaActual_() < CONFIG.HORA_INICIO ? 'hoy' : 'mañana' };
+  } else {
+    var p = procesarAviso_(g.folio, 'cambio');
+    if (p.garantia) g = p.garantia;
+    wa = p.whatsapp;
   }
-  if (wa) g._whatsapp = wa;
+  g._whatsapp = wa;
   return g;
 }
 
-/** Botón "Avisar por WhatsApp" de la app: manda el aviso que sigue por la API. */
+/** Botón "Avisar por WhatsApp" de la app: manda el aviso que sigue por la API. Corre dentro de withLock_. */
 function enviarAvisoManual_(folio) {
-  var g = buscarPorFolio_(folio);
+  var p = procesarAviso_(folio, 'manual');
+  var g = p.garantia || buscarPorFolio_(folio);
   if (!g) throw new Error('No se encontró el folio ' + folio);
-  if (ESTATUS_LISTA.indexOf(g.estatus) === -1) {
-    throw new Error('Solo se avisa cuando la garantía está En tienda o con Nota de crédito');
-  }
-  var avisos = parseInt(g.avisos, 10) || 0;
-  if (avisos >= CONFIG.MAX_AVISOS) throw new Error('Ya se dieron ' + CONFIG.MAX_AVISOS + ' avisos: lo decide el gerente');
-  if (!aceptaAvisos_(g)) {
-    g._whatsapp = { enviado: false, motivo: 'sin-consentimiento' };
-    return g;
-  }
-  var numero = avisos + 1;
-  var res;
-  try {
-    res = enviarAvisoCliente_(g, numero);
-  } catch (err) {
-    res = { ok: false, error: String((err && err.message) || err) };
-  }
-  var fresca = withLock_(function () { return guardarResultadoWa_(g.folio, String(numero), res, true); });
-  if (fresca) g = fresca;
-  g._whatsapp = { enviado: res.ok, aviso: numero, error: res.ok ? '' : res.error };
+  g._whatsapp = p.whatsapp;
   return g;
+}
+
+/**
+ * Decide y manda el aviso que sigue para una garantía, leyendo la fila al momento.
+ * modo: 'cambio' (al marcar En tienda / Nota de crédito), 'manual' (botón) o 'diario' (activador).
+ * Llamar SIEMPRE dentro de withLock_: así dos envíos nunca se cruzan.
+ * Regresa { garantia, whatsapp } (whatsapp = null si no tocaba mandar nada).
+ */
+function procesarAviso_(folio, modo) {
+  var sheet = getSheet_();
+  var headers = asegurarEncabezados_(sheet);
+  var rowIndex = filaDeFolio_(sheet, headers, folio);
+  if (rowIndex === -1) throw new Error('No se encontró el folio ' + folio);
+  var g = leerFila_(sheet, headers, rowIndex);
+  var avisos = parseInt(g.avisos, 10) || 0;
+  var hoy = fechaDia_(new Date().toISOString());
+  var nada = function (whatsapp) { return { garantia: g, whatsapp: whatsapp || null }; };
+
+  if (ESTATUS_LISTA.indexOf(g.estatus) === -1) {
+    if (modo === 'manual') throw new Error('Solo se avisa cuando la garantía está En tienda o con Nota de crédito');
+    return nada();
+  }
+  if (avisos >= CONFIG.MAX_AVISOS) {
+    if (modo === 'manual') throw new Error('Ya se dieron ' + CONFIG.MAX_AVISOS + ' avisos: lo decide el gerente');
+    return nada();
+  }
+  if (!aceptaAvisos_(g)) return nada({ enviado: false, motivo: 'sin-consentimiento' });
+  // Máximo un aviso por garantía al día (también con el botón).
+  if (fechaDia_(g.ultimoAviso) === hoy) {
+    return nada(modo === 'manual' ? { enviado: false, motivo: 'ya-hoy' } : null);
+  }
+
+  var numero = avisos + 1;
+  if (modo === 'cambio' && numero !== 1) return nada();
+  if (modo === 'diario') {
+    var dias = diasEntre_(g.ultimoAviso);
+    var toca = numero === 1 ||
+      (numero === 2 && dias >= CONFIG.DIA_AVISO_2) ||
+      (numero === 3 && dias >= CONFIG.DIA_AVISO_3 - CONFIG.DIA_AVISO_2);
+    // Si ese aviso ya se intentó y falló, no se repite solo: sale en el Reporte para avisar por llamada.
+    if (!toca || yaIntentado_(g.avisosWhatsapp, String(numero))) return nada();
+  }
+
+  var res = enviarAvisoCliente_(g, numero);
+  var fresca = guardarResultadoWa_(folio, String(numero), res, true);
+  return { garantia: fresca || g, whatsapp: { enviado: res.ok, aviso: numero, error: res.ok ? '' : res.error } };
 }
 
 /** Suma 1 al contador de avisos al cliente y guarda la fecha del aviso. */
@@ -410,7 +455,13 @@ function registrarAviso_(folio) {
   var headers = asegurarEncabezados_(sheet);
   var rowIndex = filaDeFolio_(sheet, headers, folio);
   if (rowIndex === -1) throw new Error('No se encontró el folio ' + folio);
+  var fila = leerFila_(sheet, headers, rowIndex);
+  if ((parseInt(fila.avisos, 10) || 0) >= CONFIG.MAX_AVISOS) {
+    throw new Error('Ya se dieron ' + CONFIG.MAX_AVISOS + ' avisos: lo decide el gerente');
+  }
   sumarAviso_(sheet, headers, rowIndex);
+  // Si se avisó por llamada, el WhatsApp que había fallado ya quedó atendido.
+  if (String(fila.waError || '').trim()) escribirCampos_(sheet, headers, rowIndex, { waError: '' });
   return leerFila_(sheet, headers, rowIndex);
 }
 
@@ -481,64 +532,30 @@ function revisarAvisosDiarios() {
     Logger.log('Fuera de horario (' + CONFIG.HORA_INICIO + ':00 a ' + CONFIG.HORA_FIN + ':00): no se mandan avisos.');
   }
 
-  var hoy = fechaDia_(new Date().toISOString());
   var gerencia = destinatariosGerencia_();
 
-  leerGarantias_().forEach(function (g) {
-    if (ESTATUS_LISTA.indexOf(g.estatus) === -1) return;
-    var avisos = parseInt(g.avisos, 10) || 0;
-    var historial = String(g.avisosWhatsapp || '');
-
-    // Avisos al cliente: máximo 1 mensaje por garantía al día y nunca más de 3.
-    if (puedeMandar && aceptaAvisos_(g) && avisos < CONFIG.MAX_AVISOS &&
-        fechaDia_(g.ultimoAviso) !== hoy) {
-      var numero = 0;
-      if (avisos === 0) {
-        numero = 1;
-      } else if (avisos === 1 && diasEntre_(g.ultimoAviso) >= CONFIG.DIA_AVISO_2) {
-        numero = 2;
-      } else if (avisos === 2 && diasEntre_(g.ultimoAviso) >= CONFIG.DIA_AVISO_3 - CONFIG.DIA_AVISO_2) {
-        numero = 3;
-      }
-      // Si ese aviso ya se intentó y falló, no se repite solo: sale en el Reporte para avisar por llamada.
-      if (numero && !yaIntentado_(historial, String(numero))) {
-        var res;
-        try {
-          res = enviarAvisoCliente_(g, numero);
-        } catch (err) {
-          res = { ok: false, error: String((err && err.message) || err) };
+  leerGarantias_().forEach(function (fila) {
+    if (ESTATUS_LISTA.indexOf(fila.estatus) === -1) return;
+    var folio = fila.folio;
+    try {
+      // Aviso al cliente: se decide con la fila leída al momento, dentro del candado.
+      if (puedeMandar) {
+        var p = withLock_(function () { return procesarAviso_(folio, 'diario'); });
+        if (p.whatsapp && p.whatsapp.aviso) {
+          if (p.whatsapp.enviado) resumen.avisos++;
+          else resumen.errores.push(folio + ' aviso ' + p.whatsapp.aviso + ': ' + p.whatsapp.error);
         }
-        withLock_(function () { guardarResultadoWa_(g.folio, String(numero), res, true); });
-        if (res.ok) resumen.avisos++;
-        else resumen.errores.push(g.folio + ' aviso ' + numero + ': ' + res.error);
-        avisos += res.ok ? 1 : 0;
       }
-    }
 
-    // Aviso interno a gerencia (una sola vez).
-    var desde = g.fechaLista || g.ultimoAviso;
-    if (puedeMandar && avisos >= CONFIG.MAX_AVISOS && !String(g.alertaGerencia || '').trim() &&
-        desde && diasEntre_(desde) >= CONFIG.DIAS_ALERTA_GERENCIA) {
-      if (!gerencia.length) {
-        resumen.errores.push(g.folio + ': falta AVISO_GERENCIA en Propiedades del script');
-        return;
+      // Aviso interno a gerencia (una sola vez), 30 días después de que quedó lista.
+      if (puedeMandar) {
+        var a = withLock_(function () { return alertaGerencia_(folio, gerencia); });
+        if (a.enviada) resumen.alertas++;
+        resumen.errores = resumen.errores.concat(a.errores);
       }
-      var alguno = false;
-      gerencia.forEach(function (d) {
-        var r;
-        try {
-          r = enviarPlantilla_(d.tel, PLANTILLA.SIN_RECOGER,
-            [d.nombre, g.folio, nombreCompletoCliente_(g), producto_(g), String(diasEntre_(desde))]);
-        } catch (err) {
-          r = { ok: false, error: String((err && err.message) || err) };
-        }
-        if (r.ok) alguno = true;
-        else resumen.errores.push(g.folio + ' aviso a ' + d.nombre + ': ' + r.error);
-      });
-      if (alguno) {
-        withLock_(function () { escribirEnFolio_(g.folio, { alertaGerencia: new Date().toISOString() }); });
-        resumen.alertas++;
-      }
+    } catch (err) {
+      // Un error en una garantía no detiene la revisión de las demás.
+      resumen.errores.push(folio + ': ' + ((err && err.message) || err));
     }
   });
 
@@ -548,6 +565,30 @@ function revisarAvisosDiarios() {
     console.error('Errores (' + resumen.errores.length + '):\n' + resumen.errores.join('\n'));
   }
   return resumen;
+}
+
+/** Manda el aviso interno a gerencia si ya hay 3 avisos y 30 días desde fechaLista. Dentro de withLock_. */
+function alertaGerencia_(folio, gerencia) {
+  var out = { enviada: false, errores: [] };
+  var g = buscarPorFolio_(folio);
+  if (!g || ESTATUS_LISTA.indexOf(g.estatus) === -1) return out;
+  var avisos = parseInt(g.avisos, 10) || 0;
+  // Solo garantías con fechaLista (las registradas antes de los avisos automáticos no la tienen).
+  if (avisos < CONFIG.MAX_AVISOS || String(g.alertaGerencia || '').trim() || !String(g.fechaLista || '').trim()) return out;
+  var dias = diasEntre_(g.fechaLista);
+  if (dias < CONFIG.DIAS_ALERTA_GERENCIA) return out;
+  if (!gerencia.length) {
+    out.errores.push(folio + ': falta AVISO_GERENCIA en Propiedades del script');
+    return out;
+  }
+  gerencia.forEach(function (d) {
+    var r = enviarSeguro_(d.tel, PLANTILLA.SIN_RECOGER,
+      [d.nombre, g.folio, nombreCompletoCliente_(g), producto_(g), String(dias)]);
+    if (r.ok) out.enviada = true;
+    else out.errores.push(folio + ' aviso a ' + d.nombre + ': ' + r.error);
+  });
+  if (out.enviada) escribirEnFolio_(folio, { alertaGerencia: new Date().toISOString() });
+  return out;
 }
 
 /**
@@ -579,11 +620,11 @@ function actualizarEstadosEntrega_(errores) {
     var historial = String(g.avisosWhatsapp || '');
     var ultimo = String(g.waUltimoId || '').trim();
     var nuevoEstado = ultimo && estados[ultimo];
-    var fallidos = parseHistorial_(historial).filter(function (e) {
+    var hayFallas = parseHistorial_(historial).some(function (e) {
       return e.id !== 'ERR' && !e.procesado && estados[e.id] === 'falló';
     });
     var cambiaEstado = nuevoEstado && nuevoEstado !== g.waUltimoEstado;
-    if (!cambiaEstado && !fallidos.length) return;
+    if (!cambiaEstado && !hayFallas) return;
 
     withLock_(function () {
       var sheet = getSheet_();
@@ -592,7 +633,13 @@ function actualizarEstadosEntrega_(errores) {
       if (rowIndex === -1) return;
       var fila = leerFila_(sheet, headers, rowIndex);
       var campos = {};
-      if (cambiaEstado) campos.waUltimoEstado = nuevoEstado;
+      var nuevo = String(fila.waUltimoId || '').trim() && estados[String(fila.waUltimoId).trim()];
+      if (nuevo && nuevo !== fila.waUltimoEstado) campos.waUltimoEstado = nuevo;
+      // Se recalcula con la fila fresca: una falla ya procesada nunca se resta dos veces.
+      var fallidos = parseHistorial_(fila.avisosWhatsapp).filter(function (e) {
+        return e.id !== 'ERR' && !e.procesado && estados[e.id] === 'falló';
+      });
+      if (!fallidos.length && !campos.waUltimoEstado) return;
       if (fallidos.length) {
         var avisos = parseInt(fila.avisos, 10) || 0;
         var notas = [];
@@ -636,15 +683,24 @@ function escribirEnFolio_(folio, campos) {
 function enviarAvisoCliente_(g, numero) {
   if (numero === 1) {
     var plantilla = g.estatus === 'Nota de Crédito' ? PLANTILLA.CAMBIO : PLANTILLA.EN_TIENDA;
-    return enviarPlantilla_(telMeta_(g.telefono), plantilla, [nombreCliente_(g), g.folio, producto_(g)]);
+    return enviarSeguro_(telMeta_(g.telefono), plantilla, [nombreCliente_(g), g.folio, producto_(g)]);
   }
   var cierre = numero === 2
     ? 'Te esperamos en tienda.'
     : 'Es el último aviso: si no pasas por ella, el caso pasa a revisión de la gerencia.';
-  return enviarPlantilla_(telMeta_(g.telefono), PLANTILLA.RECORDATORIO, [
+  return enviarSeguro_(telMeta_(g.telefono), PLANTILLA.RECORDATORIO, [
     nombreCliente_(g), g.folio, producto_(g), fechaCorta_(g.fechaLista || g.ultimoAviso),
     String(numero), cierre
   ]);
+}
+
+/** Igual que enviarPlantilla_, pero un error de red nunca truena: regresa { ok: false }. */
+function enviarSeguro_(telefono, plantilla, parametros) {
+  try {
+    return enviarPlantilla_(telefono, plantilla, parametros);
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err).slice(0, 300) };
+  }
 }
 
 /**
@@ -728,8 +784,12 @@ function destinatariosGerencia_() {
   }).filter(function (d) { return d.nombre && d.tel; });
 }
 
+function horaActual_() {
+  return parseInt(Utilities.formatDate(new Date(), CONFIG.ZONA, 'H'), 10);
+}
+
 function dentroDeHorario_() {
-  var hora = parseInt(Utilities.formatDate(new Date(), CONFIG.ZONA, 'H'), 10);
+  var hora = horaActual_();
   return hora >= CONFIG.HORA_INICIO && hora < CONFIG.HORA_FIN;
 }
 
@@ -760,8 +820,12 @@ function parseHistorial_(historial) {
   }).filter(function (e) { return e.tipo && e.id; });
 }
 
+/** ¿Ese aviso ya se intentó en el ciclo actual? (C marca que regresó de nuevo a tienda) */
 function yaIntentado_(historial, tipo) {
-  return parseHistorial_(historial).some(function (e) { return e.tipo === tipo; });
+  var entradas = parseHistorial_(historial);
+  var desde = 0;
+  entradas.forEach(function (e, i) { if (e.tipo === 'C') desde = i + 1; });
+  return entradas.slice(desde).some(function (e) { return e.tipo === tipo; });
 }
 
 function marcarProcesado_(historial, tipo, id) {
@@ -834,6 +898,6 @@ function probarConexion() {
 /** Manda una plantilla de ejemplo al número de prueba (solo con el modo prueba encendido). */
 function probarWhatsApp() {
   if (!modoPrueba_()) throw new Error('Enciende WHATSAPP_MODO_PRUEBA=true antes de probar.');
-  var res = enviarPlantilla_('', PLANTILLA.EN_TIENDA, ['[PRUEBA] Cliente', 'GAR-0000', '12345 - Producto de prueba']);
+  var res = enviarSeguro_('', PLANTILLA.EN_TIENDA, ['[PRUEBA] Cliente', 'GAR-0000', '12345 - Producto de prueba']);
   Logger.log(res.ok ? 'Enviado. Id: ' + res.id : 'No se pudo mandar: ' + res.error);
 }

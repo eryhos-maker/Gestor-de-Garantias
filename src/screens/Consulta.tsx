@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { PackageCheck, Store, Receipt, Printer, MessageCircle, BellRing } from 'lucide-react';
 import { EstatusGarantia, Garantia } from '../types';
 import { api } from '../lib/api';
-import { ETIQUETA_ESTATUS, formatearFecha, MAX_AVISOS, fechaSiguienteAviso, avisosAutomaticos, estadoWhatsApp } from '../lib/estatus';
+import { ETIQUETA_ESTATUS, formatearFecha, MAX_AVISOS, fechaSiguienteAviso, avisosAutomaticos, estadoWhatsApp, avisoYaIntentado } from '../lib/estatus';
 import { imprimirTicket, enviarPorWhatsApp } from '../lib/ticket';
 import { BusquedaFolio, DetalleGarantia, Aviso } from '../components/BusquedaFolio';
 
@@ -47,7 +47,9 @@ export default function Consulta() {
       } else if (whatsapp.enviado) {
         setSuccessMsg(`${base} Se avisó al cliente por WhatsApp (aviso ${actualizada.avisos} de ${MAX_AVISOS}).`);
       } else if (whatsapp.pendiente) {
-        setSuccessMsg(`${base} Ya pasó el horario de mensajes: el aviso por WhatsApp sale solo mañana a las 10:00.`);
+        setSuccessMsg(
+          `${base} Fuera del horario de mensajes: el aviso por WhatsApp sale solo ${whatsapp.cuando === 'hoy' ? 'hoy' : 'mañana'} a las 10:00.`,
+        );
       } else if (whatsapp.motivo === 'sin-consentimiento') {
         setSuccessMsg(`${base} El cliente no recibe avisos automáticos: avísale con el botón Avisar por WhatsApp o por llamada.`);
       } else {
@@ -102,13 +104,28 @@ export default function Consulta() {
       setGarantia(actualizada);
       if (whatsapp?.enviado) {
         setSuccessMsg(`Se avisó al cliente por WhatsApp (aviso ${actualizada.avisos} de ${MAX_AVISOS}).`);
+      } else if (whatsapp?.motivo === 'ya-hoy') {
+        setSuccessMsg('Ya se le avisó hoy. El siguiente aviso sale solo en su fecha.');
       } else {
         setRespaldoWa(true);
         setErrorMsg('No se pudo avisar por WhatsApp. Usa Abrir WhatsApp o avísale por llamada.');
       }
-    } catch {
+    } catch (error: any) {
+      // Se vuelve a leer la garantía: el aviso pudo haber salido aunque la respuesta no llegó.
+      try {
+        const fresca = await api.buscarPorFolio(garantia.folio);
+        if (fresca) setGarantia(fresca);
+        if (fresca && fresca.avisos > garantia.avisos) {
+          setSuccessMsg(`Se avisó al cliente por WhatsApp (aviso ${fresca.avisos} de ${MAX_AVISOS}).`);
+          return;
+        }
+      } catch {
+        /* sin conexión: se queda el mensaje de error */
+      }
       setRespaldoWa(true);
-      setErrorMsg('No se pudo avisar por WhatsApp. Usa Abrir WhatsApp o avísale por llamada.');
+      setErrorMsg(error?.message && /avisos|En tienda/.test(error.message)
+        ? error.message
+        : 'No se pudo avisar por WhatsApp. Usa Abrir WhatsApp o avísale por llamada.');
     } finally {
       setIsSubmitting(false);
     }
@@ -172,14 +189,14 @@ export default function Consulta() {
                   const sig = fechaSiguienteAviso(garantia);
                   const auto = avisosAutomaticos(garantia);
                   if (cerrada) return null;
-                  if (sig) {
+                  if (sig && (!auto || !avisoYaIntentado(garantia, garantia.avisos + 1))) {
                     return (
                       <span className="block text-xs text-slate-500 mt-1">
                         {auto ? 'Próximo aviso automático' : 'Siguiente aviso'} ({garantia.avisos + 1}º): {formatearFecha(sig.toISOString())}
                       </span>
                     );
                   }
-                  if (listaParaAvisar && garantia.avisos === 0 && auto) {
+                  if (listaParaAvisar && garantia.avisos === 0 && auto && !avisoYaIntentado(garantia, 1)) {
                     return (
                       <span className="block text-xs text-slate-500 mt-1">
                         1er aviso pendiente: sale solo en la próxima revisión (10:00) o con el botón.
@@ -222,7 +239,7 @@ export default function Consulta() {
                 {respaldoWa && (
                   <button
                     onClick={() => registrarAviso(true)}
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || garantia.avisos >= MAX_AVISOS}
                     title="Abre WhatsApp con el mensaje y cuenta el aviso"
                     className="flex items-center gap-2 px-4 py-2 bg-white text-emerald-700 border border-emerald-300 rounded-lg text-sm font-medium hover:bg-emerald-50 transition-all disabled:opacity-50"
                   >

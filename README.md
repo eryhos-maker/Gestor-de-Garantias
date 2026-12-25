@@ -33,7 +33,7 @@ Si se intenta entregar una garantía que aún no regresa del proveedor, la app p
 
 1. Abre la hoja de Google Sheets de garantías y entra a **Extensiones > Apps Script**.
 2. Borra lo que haya y pega el contenido de [`apps-script/Code.gs`](apps-script/Code.gs).
-3. Cambia `API_KEY: 'CAMBIA-ESTA-CLAVE'` por una clave propia (ej. una frase larga sin espacios).
+3. En **Configuración del proyecto (engrane) > Propiedades del script** agrega `API_KEY` con una clave propia (ej. una frase larga sin espacios). Si tu clave estaba escrita en el código viejo, cópiala aquí **antes** de pegar el código nuevo: el archivo ya no la trae y, sin la propiedad, la app marcará "Falta configurar API_KEY".
 4. Si las garantías no están en la primera pestaña, escribe su nombre en `SHEET_GARANTIAS`.
 5. Guarda y ejecuta la función `probarConexion` (autoriza los permisos). En el registro debe salir cuántas garantías hay y el siguiente folio.
 6. **Implementar > Nueva implementación** > tipo **Aplicación web**:
@@ -71,7 +71,9 @@ El Apps Script manda los mensajes por la API oficial de WhatsApp (Meta). La app 
 - Solo a clientes que aceptaron (casilla en Registro) y con teléfono de 10 dígitos. Los demás se avisan como antes (llamada o WhatsApp a mano).
 - Los avisos automáticos salen solo de 9:00 a 19:00. Si se marca *En tienda* después de las 19:00, el 1er aviso sale en la revisión del día siguiente.
 - Un error de WhatsApp nunca frena el registro, el cambio de estatus ni la impresión del ticket: queda anotado en la columna `waError` y sale en el Reporte (*WhatsApp que fallaron*).
-- Si Meta avisa que un mensaje no se entregó, la revisión diaria lo resta del contador y lo anota en observaciones ("avisar por llamada"). Ese aviso ya no se repite solo.
+- Si Meta avisa que un mensaje no se entregó, la revisión diaria lo resta del contador y lo anota en observaciones ("avisar por llamada"). Ese aviso ya no se repite solo. Al registrar la llamada en Consulta, el error se limpia.
+- Máximo un aviso por garantía al día, también con el botón. Si la garantía regresa otra vez del proveedor (Con proveedor → En tienda), los avisos empiezan de nuevo.
+- El aviso a gerencia solo aplica a garantías que pasaron a En tienda / Nota de crédito con esta versión (las anteriores no tienen fecha de "lista").
 
 ### Propiedades del script
 
@@ -79,8 +81,9 @@ En el editor de Apps Script: **Configuración del proyecto (engrane) > Propiedad
 
 | Propiedad | Valor |
 |---|---|
+| `API_KEY` | La misma clave que `VITE_SHEETS_API_KEY` de la app. Antes estaba escrita en el código; ahora va aquí. |
 | `WHATSAPP_TOKEN` | La clave de acceso de WhatsApp (Meta). **Nunca** en el código, en el repo ni en variables `VITE_*`. |
-| `AVISO_GERENCIA` | Quién recibe el aviso interno: `Eryho:5215573322305,Nombre:521XXXXXXXXXX` |
+| `AVISO_GERENCIA` | Quién recibe el aviso interno: `Nombre:521XXXXXXXXXX,Nombre:521XXXXXXXXXX` |
 | `WHATSAPP_MODO_PRUEBA` | `true` mientras pruebas: todo llega al número de prueba con "[PRUEBA]" en el nombre. Cámbialo a `false` para salir a producción. |
 | `WHATSAPP_NUMERO_PRUEBA` | El número que recibe todo en modo prueba, con `521` + 10 dígitos. |
 

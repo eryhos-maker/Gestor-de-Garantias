@@ -97,6 +97,13 @@ export function avisosAutomaticos(g: { aceptaWhatsapp: boolean; telefono: string
   return g.aceptaWhatsapp && g.telefono.replace(/\D/g, '').length === 10;
 }
 
+/** ¿Ese aviso (1, 2 o 3) ya se intentó por WhatsApp en el ciclo actual? Si falló, no se repite solo. */
+export function avisoYaIntentado(g: { avisosWhatsapp?: string }, numero: number): boolean {
+  const entradas = (g.avisosWhatsapp || '').split(';').map(e => e.trim().split(':')[0]).filter(Boolean);
+  const ultimoCiclo = entradas.lastIndexOf('C');
+  return entradas.slice(ultimoCiclo + 1).includes(String(numero));
+}
+
 /** Texto del estado del último WhatsApp para mostrar en Consulta. */
 export function estadoWhatsApp(g: { waUltimoEstado?: string; waError?: string }): { texto: string; color: string } | null {
   const e = (g.waUltimoEstado || '').toLowerCase();
