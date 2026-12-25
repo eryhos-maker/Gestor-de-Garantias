@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { PackageCheck, Store, Receipt, Printer, MessageCircle, BellRing } from 'lucide-react';
 import { EstatusGarantia, Garantia } from '../types';
 import { api } from '../lib/api';
-import { ETIQUETA_ESTATUS, formatearFecha, MAX_AVISOS, fechaSiguienteAviso } from '../lib/estatus';
+import { ETIQUETA_ESTATUS, formatearFecha, MAX_AVISOS, fechaSiguienteAviso, avisosAutomaticos, estadoWhatsApp } from '../lib/estatus';
 import { imprimirTicket, enviarPorWhatsApp } from '../lib/ticket';
 import { BusquedaFolio, DetalleGarantia, Aviso } from '../components/BusquedaFolio';
 
@@ -13,12 +13,15 @@ export default function Consulta() {
   const [successMsg, setSuccessMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmarEntrega, setConfirmarEntrega] = useState(false);
+  // Si el aviso por la API falla, se ofrece abrir WhatsApp a mano (requiere un clic nuevo).
+  const [respaldoWa, setRespaldoWa] = useState(false);
 
   const alEncontrar = (g: Garantia | null) => {
     setGarantia(g);
     setErrorMsg('');
     setSuccessMsg('');
     setConfirmarEntrega(false);
+    setRespaldoWa(false);
   };
 
   const cambiarEstatus = async (estatus: EstatusGarantia) => {
@@ -30,13 +33,27 @@ export default function Consulta() {
     try {
       const cambios: Partial<Garantia> = { estatus };
       if (estatus === 'Listo') cambios.fechaEntrega = new Date().toISOString();
-      const actualizada = await api.actualizar(garantia.folio, cambios);
+      const { garantia: actualizada, whatsapp } = await api.actualizar(garantia.folio, cambios);
       setGarantia(actualizada);
-      setSuccessMsg(
-        estatus === 'En Tienda' || estatus === 'Nota de Crédito'
-          ? `La garantía ${garantia.folio} ahora está como "${ETIQUETA_ESTATUS[estatus]}". Envía ahora el aviso al cliente con el botón Avisar por WhatsApp.`
-          : `La garantía ${garantia.folio} ahora está como "${ETIQUETA_ESTATUS[estatus]}".`,
-      );
+      setRespaldoWa(false);
+      const base = `La garantía ${garantia.folio} ahora está como "${ETIQUETA_ESTATUS[estatus]}".`;
+      const lista = estatus === 'En Tienda' || estatus === 'Nota de Crédito';
+      if (!lista || !whatsapp) {
+        setSuccessMsg(
+          lista && actualizada.avisos === 0
+            ? `${base} Avísale al cliente con el botón Avisar por WhatsApp o por llamada.`
+            : base,
+        );
+      } else if (whatsapp.enviado) {
+        setSuccessMsg(`${base} Se avisó al cliente por WhatsApp (aviso ${actualizada.avisos} de ${MAX_AVISOS}).`);
+      } else if (whatsapp.pendiente) {
+        setSuccessMsg(`${base} Ya pasó el horario de mensajes: el aviso por WhatsApp sale solo mañana a las 10:00.`);
+      } else if (whatsapp.motivo === 'sin-consentimiento') {
+        setSuccessMsg(`${base} El cliente no recibe avisos automáticos: avísale con el botón Avisar por WhatsApp o por llamada.`);
+      } else {
+        setSuccessMsg(base);
+        setErrorMsg('No se pudo avisar por WhatsApp: avísale con el botón o por llamada.');
+      }
     } catch (error: any) {
       setErrorMsg(error.message || 'Error al cambiar el estatus');
     } finally {
@@ -47,6 +64,7 @@ export default function Consulta() {
   const registrarAviso = async (porWhatsApp = false) => {
     if (!garantia) return;
     // WhatsApp se abre primero (directo del clic) para que el navegador no lo bloquee.
+    setRespaldoWa(false);
     if (porWhatsApp && !enviarPorWhatsApp(garantia)) {
       setErrorMsg('El teléfono del cliente no tiene 10 dígitos; avísale por llamada y usa Registrar llamada.');
       return;
@@ -62,6 +80,35 @@ export default function Consulta() {
       );
     } catch (error: any) {
       setErrorMsg(error.message || 'Error al registrar el aviso');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  /** Botón Avisar por WhatsApp: primero por la API; si falla, se ofrece abrir WhatsApp a mano. */
+  const avisarPorWhatsApp = async () => {
+    if (!garantia) return;
+    // Sin consentimiento o sin teléfono válido: como antes (abre WhatsApp y cuenta el aviso).
+    if (!avisosAutomaticos(garantia)) {
+      registrarAviso(true);
+      return;
+    }
+    setIsSubmitting(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    setRespaldoWa(false);
+    try {
+      const { garantia: actualizada, whatsapp } = await api.enviarAviso(garantia.folio);
+      setGarantia(actualizada);
+      if (whatsapp?.enviado) {
+        setSuccessMsg(`Se avisó al cliente por WhatsApp (aviso ${actualizada.avisos} de ${MAX_AVISOS}).`);
+      } else {
+        setRespaldoWa(true);
+        setErrorMsg('No se pudo avisar por WhatsApp. Usa Abrir WhatsApp o avísale por llamada.');
+      }
+    } catch {
+      setRespaldoWa(true);
+      setErrorMsg('No se pudo avisar por WhatsApp. Usa Abrir WhatsApp o avísale por llamada.');
     } finally {
       setIsSubmitting(false);
     }
@@ -123,9 +170,38 @@ export default function Consulta() {
                 )}
                 {(() => {
                   const sig = fechaSiguienteAviso(garantia);
-                  return sig && !cerrada ? (
-                    <span className="block text-xs text-slate-500 mt-1">
-                      Siguiente aviso ({garantia.avisos + 1}º): {formatearFecha(sig.toISOString())}
+                  const auto = avisosAutomaticos(garantia);
+                  if (cerrada) return null;
+                  if (sig) {
+                    return (
+                      <span className="block text-xs text-slate-500 mt-1">
+                        {auto ? 'Próximo aviso automático' : 'Siguiente aviso'} ({garantia.avisos + 1}º): {formatearFecha(sig.toISOString())}
+                      </span>
+                    );
+                  }
+                  if (listaParaAvisar && garantia.avisos === 0 && auto) {
+                    return (
+                      <span className="block text-xs text-slate-500 mt-1">
+                        1er aviso pendiente: sale solo en la próxima revisión (10:00) o con el botón.
+                      </span>
+                    );
+                  }
+                  return null;
+                })()}
+                {(() => {
+                  if (!garantia.aceptaWhatsapp) {
+                    return (
+                      <span className="block text-xs text-slate-500 mt-1">
+                        El cliente no recibe avisos automáticos por WhatsApp: avísale con el botón o por llamada.
+                      </span>
+                    );
+                  }
+                  const wa = estadoWhatsApp(garantia);
+                  return wa ? (
+                    <span className="block text-xs mt-1">
+                      <span className="text-slate-500">Último WhatsApp: </span>
+                      <span className={`font-medium ${wa.color}`}>{wa.texto}</span>
+                      {garantia.waError && <span className="block text-red-600">{garantia.waError}</span>}
                     </span>
                   ) : null;
                 })()}
@@ -135,14 +211,25 @@ export default function Consulta() {
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={() => registrarAviso(true)}
-                  disabled={isSubmitting || cerrada || !listaParaAvisar || !garantia.telefono}
-                  title={listaParaAvisar ? 'Abre WhatsApp con el mensaje para el cliente y cuenta el aviso' : 'Se avisa cuando está En tienda o con Nota de crédito'}
+                  onClick={avisarPorWhatsApp}
+                  disabled={isSubmitting || cerrada || !listaParaAvisar || !garantia.telefono || garantia.avisos >= MAX_AVISOS}
+                  title={listaParaAvisar ? 'Manda al cliente el aviso que sigue y lo cuenta' : 'Se avisa cuando está En tienda o con Nota de crédito'}
                   className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <MessageCircle size={16} />
                   Avisar por WhatsApp
                 </button>
+                {respaldoWa && (
+                  <button
+                    onClick={() => registrarAviso(true)}
+                    disabled={isSubmitting}
+                    title="Abre WhatsApp con el mensaje y cuenta el aviso"
+                    className="flex items-center gap-2 px-4 py-2 bg-white text-emerald-700 border border-emerald-300 rounded-lg text-sm font-medium hover:bg-emerald-50 transition-all disabled:opacity-50"
+                  >
+                    <MessageCircle size={16} />
+                    Abrir WhatsApp
+                  </button>
+                )}
                 <button
                   onClick={() => registrarAviso(false)}
                   disabled={isSubmitting || cerrada || !listaParaAvisar}

@@ -3,8 +3,8 @@ import { motion } from 'motion/react';
 import { ClipboardList, Download, RefreshCw } from 'lucide-react';
 import { Garantia } from '../types';
 import { api } from '../lib/api';
-import { armarReporte, descargarReportePdf, ReporteSemanal } from '../lib/reporte';
-import { COLOR_ESTATUS, DIA_AVISO_2, DIA_AVISO_3, DIAS_LIMITE, ETIQUETA_ESTATUS, MAX_AVISOS, diasDesde, formatearFecha } from '../lib/estatus';
+import { armarReporte, descargarReportePdf, ReporteSemanal, TEXTO_AVISOS, TEXTO_FALLIDOS } from '../lib/reporte';
+import { COLOR_ESTATUS, DIAS_LIMITE, ETIQUETA_ESTATUS, MAX_AVISOS, diasDesde, formatearFecha } from '../lib/estatus';
 import { Aviso, EtiquetaEstatus } from '../components/BusquedaFolio';
 
 /** Revisión semanal: Jefe de Operaciones + Gerente. */
@@ -39,7 +39,7 @@ export default function Reporte() {
           <div>
             <h2 className="text-xl font-semibold text-slate-800">Revisión de los lunes</h2>
             <p className="text-sm text-slate-500 mt-1">
-              Jefe de Operaciones: genera el reporte cada lunes, da los avisos que tocan y revisa con el gerente lo que requiere decisión.
+              Jefe de Operaciones: genera el reporte cada lunes. Los avisos por WhatsApp salen solos; aquí ves los que hay que dar a mano y lo que requiere decisión del gerente.
             </p>
           </div>
           <div className="flex gap-2">
@@ -90,11 +90,8 @@ export default function Reporte() {
 
       {reporte && (
         <>
-          <Seccion
-            titulo="Avisos que tocan esta semana"
-            accion={`Dar el 2º aviso (día ${DIA_AVISO_2}) o el 3º (día ${DIA_AVISO_3}) con el botón Avisar por WhatsApp en Consulta.`}
-            lista={reporte.avisosPendientes}
-          />
+          <Seccion titulo="Avisos que tocan esta semana" accion={TEXTO_AVISOS} lista={reporte.avisosPendientes} />
+          <Seccion titulo="WhatsApp que fallaron" accion={TEXTO_FALLIDOS} lista={reporte.whatsappFallidos} conError />
           <Seccion
             titulo={`Con ${MAX_AVISOS} avisos o más`}
             accion="El cliente no ha recogido: lo decide el gerente."
@@ -116,7 +113,7 @@ export default function Reporte() {
   );
 }
 
-function Seccion({ titulo, accion, lista }: { titulo: string; accion: string; lista: Garantia[] }) {
+function Seccion({ titulo, accion, lista, conError }: { titulo: string; accion: string; lista: Garantia[]; conError?: boolean }) {
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
       <div className="px-6 py-4 border-b border-slate-200">
@@ -141,6 +138,7 @@ function Seccion({ titulo, accion, lista }: { titulo: string; accion: string; li
                 <th className="px-4 py-2 font-medium">Recibida</th>
                 <th className="px-4 py-2 font-medium text-right">Días</th>
                 <th className="px-4 py-2 font-medium text-right">Avisos</th>
+                {conError && <th className="px-4 py-2 font-medium">Qué falló</th>}
               </tr>
             </thead>
             <tbody>
@@ -155,6 +153,7 @@ function Seccion({ titulo, accion, lista }: { titulo: string; accion: string; li
                   <td className="px-4 py-2 whitespace-nowrap">{formatearFecha(g.fechaRecibo)}</td>
                   <td className="px-4 py-2 text-right">{diasDesde(g.fechaRecibo) ?? '—'}</td>
                   <td className="px-4 py-2 text-right">{g.avisos}</td>
+                  {conError && <td className="px-4 py-2 text-red-600">{g.waError}</td>}
                 </tr>
               ))}
             </tbody>

@@ -24,7 +24,7 @@ export default function Embarque() {
     setSuccessMsg('');
     try {
       // Tomamos lo que regresa la hoja para mostrar el estado real guardado.
-      const actualizada = await api.actualizar(garantia.folio, {
+      const { garantia: actualizada } = await api.actualizar(garantia.folio, {
         estatus: 'En proceso',
         fechaEmbarque: new Date().toISOString(),
       });

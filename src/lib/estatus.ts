@@ -47,6 +47,21 @@ export function diasDesde(fechaIso?: string): number | null {
   return Math.floor((Date.now() - t) / 86_400_000);
 }
 
+/**
+ * Días de calendario (hora de México) desde la fecha hasta hoy.
+ * Es la misma cuenta que usa el Apps Script para los avisos automáticos.
+ */
+export function diasCalendario(fechaIso?: string): number | null {
+  if (!fechaIso) return null;
+  const d = new Date(fechaIso);
+  if (isNaN(d.getTime())) return null;
+  const dia = (x: Date) => {
+    const [a, m, n] = x.toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' }).split('-').map(Number);
+    return Date.UTC(a, m - 1, n);
+  };
+  return Math.round((dia(new Date()) - dia(d)) / 86_400_000);
+}
+
 export function formatearFecha(fechaIso?: string): string {
   if (!fechaIso) return '—';
   const d = new Date(fechaIso);
@@ -62,7 +77,7 @@ export function formatearFecha(fechaIso?: string): string {
 export function avisoPendiente(g: { estatus: EstatusGarantia; avisos: number; ultimoAviso?: string }):
   { numero: 2 | 3; dias: number; vencido: boolean } | null {
   if (g.estatus !== 'En Tienda' && g.estatus !== 'Nota de Crédito') return null;
-  const dias = diasDesde(g.ultimoAviso);
+  const dias = diasCalendario(g.ultimoAviso);
   if (g.avisos === 1 && dias !== null) return { numero: 2, dias, vencido: dias >= DIA_AVISO_2 };
   if (g.avisos === 2 && dias !== null) return { numero: 3, dias, vencido: dias >= DIA_AVISO_3 - DIA_AVISO_2 };
   return null;
@@ -75,4 +90,19 @@ export function fechaSiguienteAviso(g: { estatus: EstatusGarantia; avisos: numbe
   const base = new Date(g.ultimoAviso).getTime();
   const espera = p.numero === 2 ? DIA_AVISO_2 : DIA_AVISO_3 - DIA_AVISO_2;
   return new Date(base + espera * 86_400_000);
+}
+
+/** ¿El cliente recibe los avisos solos por WhatsApp? (aceptó y tiene teléfono de 10 dígitos) */
+export function avisosAutomaticos(g: { aceptaWhatsapp: boolean; telefono: string }): boolean {
+  return g.aceptaWhatsapp && g.telefono.replace(/\D/g, '').length === 10;
+}
+
+/** Texto del estado del último WhatsApp para mostrar en Consulta. */
+export function estadoWhatsApp(g: { waUltimoEstado?: string; waError?: string }): { texto: string; color: string } | null {
+  const e = (g.waUltimoEstado || '').toLowerCase();
+  if (!e && !g.waError) return null;
+  if (e.startsWith('fall') || (!e && g.waError)) return { texto: 'Falló', color: 'text-red-600' };
+  if (e.startsWith('le')) return { texto: 'Leído', color: 'text-emerald-700' };
+  if (e.startsWith('entreg')) return { texto: 'Entregado', color: 'text-emerald-700' };
+  return { texto: 'Enviado', color: 'text-slate-700' };
 }

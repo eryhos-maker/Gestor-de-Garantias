@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { Save, Printer, Download, MessageCircle } from 'lucide-react';
-import { Garantia } from '../types';
+import { Save, Printer, Download, MessageCircle, CheckCircle2 } from 'lucide-react';
+import { Garantia, ResultadoWhatsApp } from '../types';
 import { api } from '../lib/api';
 import { descargarTicket, imprimirTicket, enviarPorWhatsApp } from '../lib/ticket';
 
@@ -17,6 +17,7 @@ const VACIO = {
   descripcion: '',
   cantidad: 1,
   observaciones: '',
+  aceptaWhatsapp: true, // quien registra se lo dice al cliente
 };
 
 const inputCls =
@@ -27,6 +28,7 @@ export default function Registro() {
   const [folioSiguiente, setFolioSiguiente] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [registrada, setRegistrada] = useState<Garantia | null>(null);
+  const [waRegistro, setWaRegistro] = useState<ResultadoWhatsApp | undefined>();
   const [errorMsg, setErrorMsg] = useState('');
 
   const set = <K extends keyof typeof VACIO>(campo: K, valor: (typeof VACIO)[K]) =>
@@ -56,11 +58,12 @@ export default function Registro() {
     setIsSubmitting(true);
     setErrorMsg('');
     setRegistrada(null);
+    setWaRegistro(undefined);
 
     try {
       // El folio lo asigna el servidor al guardar: así nunca se repite
       // aunque dos cajas registren al mismo tiempo.
-      const garantia = await api.registrar({
+      const { garantia, whatsapp } = await api.registrar({
         cliente: form.cliente.trim(),
         direccion: form.direccion.trim(),
         telefono: telefonoLimpio,
@@ -70,9 +73,11 @@ export default function Registro() {
         descripcion: form.descripcion.trim(),
         cantidad: form.cantidad,
         observaciones: form.observaciones.trim(),
+        aceptaWhatsapp: form.aceptaWhatsapp && telefonoLimpio.length === 10,
       });
 
       setRegistrada(garantia);
+      setWaRegistro(whatsapp);
       setForm(VACIO);
       cargarFolio();
     } catch (error: any) {
@@ -99,6 +104,16 @@ export default function Registro() {
           <div className="p-4 bg-emerald-50 text-emerald-800 rounded-lg text-sm border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <span>
               Garantía <strong className="font-mono">{registrada.folio}</strong> registrada. Imprime el ticket (copia cliente y copia tienda) para las firmas.
+              {waRegistro?.enviado && (
+                <span className="flex items-center gap-1 mt-1 font-medium">
+                  <CheckCircle2 size={14} /> Comprobante enviado por WhatsApp.
+                </span>
+              )}
+              {waRegistro && !waRegistro.enviado && waRegistro.motivo !== 'sin-consentimiento' && (
+                <span className="block mt-1 text-amber-700">
+                  No se pudo mandar el comprobante por WhatsApp: mándalo con el botón WhatsApp.
+                </span>
+              )}
             </span>
             <div className="flex gap-2">
               <button
@@ -115,7 +130,7 @@ export default function Registro() {
               >
                 <Download size={14} /> Descargar PDF
               </button>
-              {registrada.telefono && (
+              {registrada.telefono && !waRegistro?.enviado && (
                 <button
                   type="button"
                   onClick={() => enviarPorWhatsApp(registrada)}
@@ -168,6 +183,20 @@ export default function Registro() {
               placeholder="10 dígitos"
             />
             {telefonoInvalido && <p className="text-xs text-red-600">Debe tener 10 dígitos.</p>}
+            <label className="flex items-start gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.aceptaWhatsapp}
+                onChange={e => set('aceptaWhatsapp', e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-emerald-600"
+              />
+              <span>
+                El cliente acepta recibir avisos por WhatsApp
+                <span className="block text-xs text-slate-500">
+                  Díselo al cliente. Le llegan el comprobante y los avisos de cuándo pasar por su artículo.
+                </span>
+              </span>
+            </label>
           </div>
 
           <div className="space-y-2">

@@ -1,12 +1,13 @@
 import { jsPDF } from 'jspdf';
 import { EstatusGarantia, Garantia } from '../types';
-import { DIA_AVISO_2, DIA_AVISO_3, DIAS_LIMITE, ESTATUS, ETIQUETA_ESTATUS, MAX_AVISOS, avisoPendiente, diasDesde, formatearFecha } from './estatus';
+import { DIAS_LIMITE, ESTATUS, ETIQUETA_ESTATUS, MAX_AVISOS, avisoPendiente, avisosAutomaticos, diasDesde, formatearFecha } from './estatus';
 
 export interface ReporteSemanal {
   generado: Date;
   abiertas: number;
   porEstatus: { estatus: EstatusGarantia; total: number }[];
   avisosPendientes: Garantia[];
+  whatsappFallidos: Garantia[];
   tresAvisos: Garantia[];
   masDe30: Garantia[];
   notaCredito: Garantia[];
@@ -28,8 +29,16 @@ export function armarReporte(garantias: Garantia[]): ReporteSemanal {
       estatus: e,
       total: abiertas.filter(g => g.estatus === e).length,
     })),
-    // 2º aviso a los 6 días y 3º a los 15 días de que el producto llegó a tienda
-    avisosPendientes: abiertas.filter(g => avisoPendiente(g)?.vencido).sort(porAntiguedad),
+    // Los avisos salen solos por WhatsApp. Aquí solo quedan los que hay que dar a mano:
+    // clientes sin WhatsApp (o sin consentimiento) y avisos que no se pudieron mandar.
+    avisosPendientes: abiertas
+      .filter(g => {
+        const manual = !avisosAutomaticos(g) || !!g.waError;
+        const sinPrimerAviso = (g.estatus === 'En Tienda' || g.estatus === 'Nota de Crédito') && g.avisos === 0;
+        return manual && (avisoPendiente(g)?.vencido || sinPrimerAviso);
+      })
+      .sort(porAntiguedad),
+    whatsappFallidos: abiertas.filter(g => !!g.waError).sort(porAntiguedad),
     tresAvisos: abiertas.filter(g => g.avisos >= MAX_AVISOS).sort(porAntiguedad),
     // Las de nota de crédito tienen su propio apartado
     masDe30: abiertas
@@ -41,7 +50,9 @@ export function armarReporte(garantias: Garantia[]): ReporteSemanal {
 
 // ---------- PDF (carta horizontal) ----------
 
-const COLUMNAS: { titulo: string; ancho: number; valor: (g: Garantia) => string }[] = [
+type Columna = { titulo: string; ancho: number; valor: (g: Garantia) => string };
+
+const COLUMNAS: Columna[] = [
   { titulo: 'Folio', ancho: 24, valor: g => g.folio },
   { titulo: 'Cliente', ancho: 47, valor: g => g.cliente },
   { titulo: 'Teléfono', ancho: 26, valor: g => g.telefono || '—' },
@@ -52,6 +63,23 @@ const COLUMNAS: { titulo: string; ancho: number; valor: (g: Garantia) => string 
   { titulo: 'Días', ancho: 10, valor: g => String(diasDesde(g.fechaRecibo) ?? '—') },
   { titulo: 'Avisos', ancho: 13, valor: g => String(g.avisos) },
 ];
+
+/** Para la sección de WhatsApp que fallaron: se cambia proveedor/fechas por el motivo. */
+const COLUMNAS_WA: Columna[] = [
+  { titulo: 'Folio', ancho: 24, valor: g => g.folio },
+  { titulo: 'Cliente', ancho: 47, valor: g => g.cliente },
+  { titulo: 'Teléfono', ancho: 26, valor: g => g.telefono || '—' },
+  { titulo: 'Producto', ancho: 52, valor: g => [g.codigo, g.descripcion].filter(Boolean).join(' - ') },
+  { titulo: 'Estatus', ancho: 26, valor: g => ETIQUETA_ESTATUS[g.estatus] },
+  { titulo: 'Avisos', ancho: 13, valor: g => String(g.avisos) },
+  { titulo: 'Qué falló', ancho: 66, valor: g => g.waError || '—' },
+];
+
+/** Textos de las secciones (los usan la pantalla y el PDF). */
+export const TEXTO_AVISOS =
+  'Los avisos 2 y 3 salen solos; aquí solo aparecen los que no se pudieron mandar o los clientes sin WhatsApp. Avísales con el botón o por llamada y regístralo en Consulta.';
+export const TEXTO_FALLIDOS =
+  'WhatsApp que Meta no pudo entregar. Avisa al cliente por llamada y usa Registrar llamada en Consulta.';
 
 export function crearReportePdf(r: ReporteSemanal): jsPDF {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'letter' });
@@ -81,7 +109,7 @@ export function crearReportePdf(r: ReporteSemanal): jsPDF {
   );
   y += 8;
 
-  const seccion = (titulo: string, accion: string, lista: Garantia[]) => {
+  const seccion = (titulo: string, accion: string, lista: Garantia[], COLS: Columna[] = COLUMNAS) => {
     nuevaPaginaSiHaceFalta(20);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11.5);
@@ -105,7 +133,7 @@ export function crearReportePdf(r: ReporteSemanal): jsPDF {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       let x = M + 1.5;
-      COLUMNAS.forEach(c => {
+      COLS.forEach(c => {
         doc.text(c.titulo, x, y + 4.2);
         x += c.ancho;
       });
@@ -115,7 +143,7 @@ export function crearReportePdf(r: ReporteSemanal): jsPDF {
 
     doc.setFont('helvetica', 'normal');
     lista.forEach(g => {
-      const celdas = COLUMNAS.map(c => doc.splitTextToSize(c.valor(g), c.ancho - 2) as string[]);
+      const celdas = COLS.map(c => doc.splitTextToSize(c.valor(g), c.ancho - 2) as string[]);
       const alto = Math.max(...celdas.map(l => l.length)) * 3.6 + 2.4;
       if (y + alto > ALTO - M) {
         doc.addPage();
@@ -127,7 +155,7 @@ export function crearReportePdf(r: ReporteSemanal): jsPDF {
       let x = M + 1.5;
       celdas.forEach((lineas, i) => {
         doc.text(lineas, x, y + 3.8);
-        x += COLUMNAS[i].ancho;
+        x += COLS[i].ancho;
       });
       y += alto;
       doc.setDrawColor(215, 219, 226);
@@ -136,11 +164,8 @@ export function crearReportePdf(r: ReporteSemanal): jsPDF {
     y += 8;
   };
 
-  seccion(
-    'Avisos que tocan esta semana',
-    `Dar el 2º aviso (día ${DIA_AVISO_2}) o el 3º aviso (día ${DIA_AVISO_3}) por WhatsApp y registrarlo en Consulta.`,
-    r.avisosPendientes,
-  );
+  seccion('Avisos que tocan esta semana', TEXTO_AVISOS, r.avisosPendientes);
+  seccion('WhatsApp que fallaron', TEXTO_FALLIDOS, r.whatsappFallidos, COLUMNAS_WA);
   seccion(`Con ${MAX_AVISOS} avisos o más`, 'El cliente no ha recogido: lo decide el gerente.', r.tresAvisos);
   seccion(`Más de ${DIAS_LIMITE} días abiertas (sin nota de crédito)`, 'Escalar con el proveedor por medio del Departamento de Compras.', r.masDe30);
   seccion('Con nota de crédito', 'Aplicar cambio físico o, si ya no se maneja, a cuenta de otra compra.', r.notaCredito);

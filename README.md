@@ -56,6 +56,52 @@ VITE_SHEETS_API_KEY=la-misma-clave-del-paso-3
 
 Después de guardarlas hay que volver a publicar (redeploy) para que la app las tome.
 
+## Avisos automáticos por WhatsApp
+
+El Apps Script manda los mensajes por la API oficial de WhatsApp (Meta). La app nunca ve la clave.
+
+| Momento | Plantilla | Cuenta como aviso |
+|---|---|---|
+| Al registrar (a cualquier hora) | `garantia_recibida` | No |
+| Al marcar *En tienda* / *Nota de crédito* | `garantia_en_tienda` / `garantia_cambio_autorizado` | Sí, el 1º |
+| Revisión diaria: 6 días después del 1º | `garantia_recordatorio` (2 de 3) | Sí |
+| Revisión diaria: 9 días después del 2º (día 15) | `garantia_recordatorio` (3 de 3) | Sí |
+| 3 avisos y 30 días desde que quedó lista | `garantia_sin_recoger` (a gerencia) | No |
+
+- Solo a clientes que aceptaron (casilla en Registro) y con teléfono de 10 dígitos. Los demás se avisan como antes (llamada o WhatsApp a mano).
+- Los avisos automáticos salen solo de 9:00 a 19:00. Si se marca *En tienda* después de las 19:00, el 1er aviso sale en la revisión del día siguiente.
+- Un error de WhatsApp nunca frena el registro, el cambio de estatus ni la impresión del ticket: queda anotado en la columna `waError` y sale en el Reporte (*WhatsApp que fallaron*).
+- Si Meta avisa que un mensaje no se entregó, la revisión diaria lo resta del contador y lo anota en observaciones ("avisar por llamada"). Ese aviso ya no se repite solo.
+
+### Propiedades del script
+
+En el editor de Apps Script: **Configuración del proyecto (engrane) > Propiedades del script > Agregar propiedad**.
+
+| Propiedad | Valor |
+|---|---|
+| `WHATSAPP_TOKEN` | La clave de acceso de WhatsApp (Meta). **Nunca** en el código, en el repo ni en variables `VITE_*`. |
+| `AVISO_GERENCIA` | Quién recibe el aviso interno: `Eryho:5215573322305,Nombre:521XXXXXXXXXX` |
+| `WHATSAPP_MODO_PRUEBA` | `true` mientras pruebas: todo llega al número de prueba con "[PRUEBA]" en el nombre. Cámbialo a `false` para salir a producción. |
+| `WHATSAPP_NUMERO_PRUEBA` | El número que recibe todo en modo prueba, con `521` + 10 dígitos. |
+
+En la misma pantalla, la **zona horaria** del proyecto debe ser *(GMT-06:00) Ciudad de México*.
+
+### Activador diario
+
+Ejecuta `instalarActivador` una sola vez desde el editor (menú de funciones > `instalarActivador` > Ejecutar). Programa `revisarAvisosDiarios` todos los días entre 10:00 y 11:00. Para revisarlo: menú izquierdo **Activadores** (reloj). Volver a ejecutarlo no duplica el activador.
+
+`revisarAvisosDiarios` también lee la hoja *Respuestas WhatsApp - Avisos Ferretería* para saber si cada mensaje se entregó, se leyó o falló. La cuenta que es dueña del script necesita poder abrir esa hoja.
+
+### Al cambiar `Code.gs`
+
+**Implementar > Administrar implementaciones > Editar (lápiz) > Versión: Nueva versión**. No uses *Nueva implementación*: cambiaría la URL y la app dejaría de conectarse.
+
+### Pruebas desde el editor
+
+- `probarConexion`: confirma la hoja, el modo prueba y que la clave esté puesta (no la muestra).
+- `probarWhatsApp`: manda una plantilla de ejemplo al número de prueba.
+- Si un envío marca el error `132001`, esa plantilla todavía no está aprobada en Meta.
+
 ## Desarrollo local
 
 ```

@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import { Garantia, NuevaGarantia } from '../types';
+import { ConWhatsApp, Garantia, NuevaGarantia, ResultadoWhatsApp } from '../types';
 import { normalizarEstatus } from './estatus';
 
 /**
@@ -92,7 +92,20 @@ function filaAGarantia(row: Record<string, unknown>): Garantia {
     avisos: Math.max(0, parseInt(texto(row.avisos), 10) || 0),
     ultimoAviso: texto(row.ultimoAviso) || undefined,
     actualizado: texto(row.actualizado) || undefined,
+    aceptaWhatsapp: /^(si|sí|true|1)$/i.test(texto(row.aceptaWhatsapp)),
+    fechaLista: texto(row.fechaLista) || undefined,
+    avisosWhatsapp: texto(row.avisosWhatsapp) || undefined,
+    waUltimoId: texto(row.waUltimoId) || undefined,
+    waUltimoEstado: texto(row.waUltimoEstado) || undefined,
+    waError: texto(row.waError) || undefined,
+    alertaGerencia: texto(row.alertaGerencia) || undefined,
   };
+}
+
+/** El Apps Script agrega `_whatsapp` cuando intentó mandar un mensaje. */
+function conWhatsApp(row: Record<string, unknown>): ConWhatsApp {
+  const wa = row._whatsapp as ResultadoWhatsApp | undefined;
+  return { garantia: filaAGarantia(row), whatsapp: wa && typeof wa === 'object' ? wa : undefined };
 }
 
 export const api = {
@@ -111,11 +124,18 @@ export const api = {
     return get<string>('nextFolio');
   },
 
-  async registrar(datos: NuevaGarantia): Promise<Garantia> {
+  /** Guarda la garantía; si el cliente aceptó, el script le manda el comprobante por WhatsApp. */
+  async registrar(datos: NuevaGarantia): Promise<ConWhatsApp> {
     const row = await post<Record<string, unknown>>('create', {
-      data: { ...datos, fechaRecibo: new Date().toISOString() },
+      data: { ...datos, aceptaWhatsapp: datos.aceptaWhatsapp ? 'si' : 'no', fechaRecibo: new Date().toISOString() },
     });
-    return filaAGarantia(row);
+    return conWhatsApp(row);
+  },
+
+  /** Manda por la API de WhatsApp el aviso que sigue y lo cuenta si Meta lo aceptó. */
+  async enviarAviso(folio: string): Promise<ConWhatsApp> {
+    const row = await post<Record<string, unknown>>('enviarAviso', { folio });
+    return conWhatsApp(row);
   },
 
   /** Suma 1 al contador de avisos al cliente (lo cuenta la hoja, no se pierde). */
@@ -124,8 +144,9 @@ export const api = {
     return filaAGarantia(row);
   },
 
-  async actualizar(folio: string, cambios: Partial<Garantia>): Promise<Garantia> {
+  /** Al pasar a En tienda / Nota de crédito, el script manda el 1er aviso por WhatsApp. */
+  async actualizar(folio: string, cambios: Partial<Garantia>): Promise<ConWhatsApp> {
     const row = await post<Record<string, unknown>>('update', { folio, data: cambios });
-    return filaAGarantia(row);
+    return conWhatsApp(row);
   },
 };
