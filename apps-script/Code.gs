@@ -884,6 +884,15 @@ function diasEntre_(iso) {
 // Pruebas desde el editor
 // =====================================================================
 
+/**
+ * Vuelve a pedir los permisos que falten (por ejemplo "Conectarse a un servicio externo").
+ * Ejecútala desde el editor con el botón Ejecutar y marca todas las casillas.
+ */
+function autorizar() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  Logger.log('Permisos completos. Ya puedes ejecutar probarWhatsApp.');
+}
+
 /** Ejecuta esta función desde el editor para confirmar que todo está bien. */
 function probarConexion() {
   var garantias = leerGarantias_();
