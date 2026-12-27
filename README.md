@@ -84,7 +84,7 @@ En el editor de Apps Script: **Configuración del proyecto (engrane) > Propiedad
 | `API_KEY` | La misma clave que `VITE_SHEETS_API_KEY` de la app. Antes estaba escrita en el código; ahora va aquí. |
 | `WHATSAPP_TOKEN` | La clave de acceso de WhatsApp (Meta). **Nunca** en el código, en el repo ni en variables `VITE_*`. |
 | `AVISO_GERENCIA` | Quién recibe el aviso interno: `Nombre:521XXXXXXXXXX,Nombre:521XXXXXXXXXX` |
-| `WHATSAPP_MODO_PRUEBA` | `true` mientras pruebas: todo llega al número de prueba con "[PRUEBA]" en el nombre. Cámbialo a `false` para salir a producción. |
+| `WHATSAPP_MODO_PRUEBA` | `true` mientras pruebas: solo se avisa a garantías cuyo cliente empieza con "PRUEBA", y todo llega al número de prueba con "[PRUEBA]" en el nombre. Los clientes reales siguen como antes. Cámbialo a `false` para salir a producción. |
 | `WHATSAPP_NUMERO_PRUEBA` | El número que recibe todo en modo prueba, con `521` + 10 dígitos. |
 
 En la misma pantalla, la **zona horaria** del proyecto debe ser *(GMT-06:00) Ciudad de México*.
@@ -103,7 +103,8 @@ Ejecuta `instalarActivador` una sola vez desde el editor (menú de funciones > `
 
 - `probarConexion`: confirma la hoja, el modo prueba y que la clave esté puesta (no la muestra).
 - `probarWhatsApp`: manda una plantilla de ejemplo al número de prueba.
-- Si un envío marca el error `132001`, esa plantilla todavía no está aprobada en Meta.
+- `pruebaCompleta`: registra una garantía "PRUEBA", la marca En tienda y simula el aviso 2 (3 mensajes a tu número). La deja cerrada al final.
+- Si un envío marca el error `132001`, esa plantilla todavía no está aprobada en Meta: el aviso queda pendiente y se reintenta en la siguiente revisión diaria.
 
 ## Desarrollo local
 

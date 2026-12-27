@@ -483,7 +483,8 @@ function guardarResultadoWa_(folio, tipo, res, sumar) {
   if (rowIndex === -1) return null;
   var fila = leerFila_(sheet, headers, rowIndex);
   var campos = {
-    avisosWhatsapp: agregarHistorial_(fila.avisosWhatsapp, tipo, res.ok ? res.id : 'ERR'),
+    // PEND = la plantilla aún no está aprobada o está en pausa: se reintenta en la siguiente revisión.
+    avisosWhatsapp: agregarHistorial_(fila.avisosWhatsapp, tipo, res.ok ? res.id : (res.reintentar ? 'PEND' : 'ERR')),
     waUltimoId: res.ok ? res.id : '',
     waUltimoEstado: res.ok ? 'enviado' : 'falló',
     waError: res.ok ? '' : etiquetaTipo_(tipo) + ': ' + res.error
@@ -746,8 +747,10 @@ function enviarPlantilla_(telefono, plantilla, parametros) {
   var e = datos.error || {};
   var detalle = (e.error_data && e.error_data.details) || e.message || ('HTTP ' + resp.getResponseCode());
   var error = (e.code ? e.code + ' ' : '') + detalle;
-  if (e.code === 132001) error += ' (la plantilla ' + plantilla + ' aún no está aprobada)';
-  return { ok: false, error: String(error).slice(0, 300) };
+  var reintentar = e.code === 132001 || e.code === 132015;
+  if (e.code === 132001) error += ' (la plantilla ' + plantilla + ' aún no está aprobada en Meta)';
+  if (e.code === 132015) error += ' (la plantilla ' + plantilla + ' está en pausa en Meta)';
+  return { ok: false, error: String(error).slice(0, 300), reintentar: reintentar };
 }
 
 /** Meta rechaza parámetros vacíos, con saltos de línea, tabuladores o muchos espacios seguidos. */
@@ -765,7 +768,15 @@ function telMeta_(tel10) {
 }
 
 function aceptaAvisos_(g) {
-  return esSi_(g.aceptaWhatsapp) && String(g.telefono || '').replace(/\D/g, '').length === 10;
+  var ok = esSi_(g.aceptaWhatsapp) && String(g.telefono || '').replace(/\D/g, '').length === 10;
+  // En modo prueba solo se avisa a garantías de prueba (cliente "PRUEBA..."): los clientes reales
+  // siguen como antes y no se les cuenta ningún aviso que no recibieron.
+  if (ok && modoPrueba_()) ok = esGarantiaDePrueba_(g);
+  return ok;
+}
+
+function esGarantiaDePrueba_(g) {
+  return /^prueba/i.test(String(g.cliente || '').trim());
 }
 
 function esSi_(v) {
@@ -825,7 +836,7 @@ function yaIntentado_(historial, tipo) {
   var entradas = parseHistorial_(historial);
   var desde = 0;
   entradas.forEach(function (e, i) { if (e.tipo === 'C') desde = i + 1; });
-  return entradas.slice(desde).some(function (e) { return e.tipo === tipo; });
+  return entradas.slice(desde).some(function (e) { return e.tipo === tipo && e.id !== 'PEND'; });
 }
 
 function marcarProcesado_(historial, tipo, id) {
@@ -902,6 +913,34 @@ function probarConexion() {
   Logger.log('Modo prueba de WhatsApp: ' + (modoPrueba_() ? 'encendido' : 'APAGADO'));
   Logger.log('Clave de WhatsApp: ' + (prop_('WHATSAPP_TOKEN') ? 'configurada' : 'FALTA'));
   Logger.log('Destinatarios de gerencia: ' + destinatariosGerencia_().map(function (d) { return d.nombre; }).join(', '));
+}
+
+/**
+ * Prueba completa en modo prueba (todo llega al número de prueba):
+ * registra una garantía "PRUEBA", la marca En tienda y simula el aviso 2.
+ * Al final la deja cerrada (Listo) para que no salga en los reportes.
+ */
+function pruebaCompleta() {
+  if (!modoPrueba_()) throw new Error('Enciende WHATSAPP_MODO_PRUEBA=true antes de probar.');
+  var tel = prop_('WHATSAPP_NUMERO_PRUEBA').replace(/\D/g, '').slice(-10);
+  var g = withLock_(function () {
+    return crearYAvisar_({
+      cliente: 'PRUEBA Avisos WhatsApp', telefono: tel, proveedor: 'Truper', codigo: '12345',
+      descripcion: 'Rotomartillo de prueba', motivo: 'Prueba del sistema de avisos', cantidad: 1,
+      observaciones: 'Garantía de prueba, no es de un cliente.', aceptaWhatsapp: 'si'
+    });
+  });
+  Logger.log('1) Registro ' + g.folio + ' · comprobante: ' + JSON.stringify(g._whatsapp));
+  var folio = g.folio;
+  g = withLock_(function () { return actualizarYAvisar_(folio, { estatus: 'En Tienda' }); });
+  Logger.log('2) En tienda · 1er aviso: ' + JSON.stringify(g._whatsapp) + ' · avisos: ' + g.avisos);
+  withLock_(function () {
+    escribirEnFolio_(folio, { ultimoAviso: new Date(Date.now() - CONFIG.DIA_AVISO_2 * 86400000).toISOString() });
+  });
+  var p = withLock_(function () { return procesarAviso_(folio, 'diario'); });
+  Logger.log('3) Revisión diaria (6 días después) · aviso 2: ' + JSON.stringify(p.whatsapp) + ' · avisos: ' + (p.garantia && p.garantia.avisos));
+  withLock_(function () { escribirEnFolio_(folio, { estatus: 'Listo', fechaEntrega: new Date().toISOString() }); });
+  Logger.log('4) ' + folio + ' quedó cerrada (Listo). Revisa tu WhatsApp: deben llegarte 3 mensajes.');
 }
 
 /** Manda una plantilla de ejemplo al número de prueba (solo con el modo prueba encendido). */
